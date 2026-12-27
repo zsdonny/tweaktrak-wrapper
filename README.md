@@ -50,9 +50,13 @@ TweakTrak site changes (or whenever the desktop wrapper itself is improved).
 
 - **Windows** uses the system WebView2 runtime (already present on Windows 11,
   and on most up-to-date Windows 10 installs). No extra download is required.
-- **macOS** binaries are not notarized. The first time you launch the app you
-  may need to right-click → **Open** and confirm the Gatekeeper prompt, or
-  allow it under **System Settings → Privacy & Security**.
+- **macOS** binaries are ad-hoc signed but **not notarized** (notarization
+  requires a paid Apple Developer account). The app is correctly code-signed so
+  it should not show an "Application Damaged" warning, but the first launch may
+  still show a Gatekeeper prompt — right-click → **Open** and confirm, or allow
+  it under **System Settings → Privacy & Security**. If a download ever reports
+  it as damaged, run `xattr -cr /Applications/TweakTrak.app` to clear the
+  download quarantine flag and launch again.
 - **Linux** AppImages run on most modern distributions without installation.
   You may need `libfuse2` on some systems for AppImage support.
   The Tauri AppImage links against ALSA (`libasound`) which is present on all
