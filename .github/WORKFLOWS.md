@@ -12,7 +12,7 @@ This document describes how the two GitHub Actions workflows in this repository 
 |---|---|
 | `push` to `main` | Every merge |
 | `pull_request` targeting `main` | Every PR open / update |
-| `workflow_dispatch` | Manual run from the Actions tab |
+| `workflow_dispatch` | Manual run from the Actions tab. Tick **scan_only** to run just `fetch-site` (fresh fetch + verify + delta security scan) and skip all build / smoke / release jobs. |
 | `schedule` (`0 3 * * *`) | Daily at 03:00 UTC — catches upstream site changes even when no code changed |
 
 Concurrent runs on the same ref cancel each other (`concurrency: cancel-in-progress: true`).
