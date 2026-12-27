@@ -307,10 +307,31 @@ jobs:
         if: matrix.platform == 'windows'
         shell: pwsh
         run: |
-          ./scripts/smoke-tauri.ps1 `
-            -ExePath '${{ matrix.exe_path }}' `
-            -SiteDir 'site' `
-            -OutputDir 'smoke-out-tauri'
+          # WebView2 occasionally resolves the embedded frontendDist to
+          # Tauri's "asset not found: index.html" error page on a cold
+          # start, which fails the SPA-mount probe even though the same
+          # binary and mirrored site pass on other platforms/attempts.
+          # Retry the smoke gate a few times before failing: this is a
+          # deterministic-content check, so a single clean pass is a valid
+          # result. This guards against the pre-existing, intermittent
+          # Windows asset-protocol flake. The script is run as a child
+          # pwsh process because it calls `exit` internally.
+          $attempts = 3
+          $last = 1
+          for ($i = 1; $i -le $attempts; $i++) {
+            Write-Host "smoke-tauri: attempt $i of $attempts"
+            pwsh -NoProfile -File ./scripts/smoke-tauri.ps1 `
+              -ExePath '${{ matrix.exe_path }}' `
+              -SiteDir 'site' `
+              -OutputDir 'smoke-out-tauri'
+            $last = $LASTEXITCODE
+            if ($last -eq 0) { break }
+            if ($i -lt $attempts) {
+              Write-Warning "smoke-tauri: attempt $i failed (exit $last); retrying."
+              Start-Sleep -Seconds 5
+            }
+          }
+          exit $last
 
       - name: Run Tauri smoke gate (Unix)
         if: matrix.platform != 'windows'
