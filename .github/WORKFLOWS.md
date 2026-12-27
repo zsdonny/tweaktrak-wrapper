@@ -23,6 +23,7 @@ Concurrent runs on the same ref cancel each other (`concurrency: cancel-in-progr
 
 ```
 check-changes ──┬── fetch-site ──┬── smoke-tauri ────────┬── pr-gate (PRs only)
+                │                ├── smoke-macos ────────┤
                 │                ├── build-tauri ────────┤
                 │                ├── build-tauri-android ─┤── release-gate ── release-publish
                 │                └── smoke-android ───────┘
@@ -72,6 +73,21 @@ Tauri is the only wrapper shipped, so this is the canonical runtime smoke gate f
 
 ---
 
+### `smoke-macos`
+
+Runs on `macos-latest`. This is a **bundle-level** smoke gate that reproduces the "Application Damaged" failure reported in issue #7 — the binary-level `smoke-tauri` job runs the raw executable and therefore cannot catch a broken/missing code signature or a quarantine issue.
+
+Steps:
+
+1. Download the shared `mirrored-site` artifact.
+2. Build the macOS `.app` bundle with the `smoke` Cargo feature (`npx @tauri-apps/cli build --features smoke --bundles app`).
+3. `codesign --verify --deep --strict` the bundle — this deterministically catches the invalid/missing-signature root cause of "Application Damaged".
+4. Clear any `com.apple.quarantine` attribute (emulating a fresh download), launch the bundled executable, and assert the same SPA-mount / console / runtime-error criteria as `smoke-tauri`.
+
+The `.app` is **ad-hoc signed** (`bundle.macOS.signingIdentity = "-"` in `src-tauri/tauri.conf.json`), which requires no Apple Developer account and produces a valid signature that passes strict verification. Full notarization is not possible without a paid account, so the app is not notarized; this job gates the signing fix that makes the app launchable instead of showing "Damaged". A failure here blocks both the PR gate and the release gate.
+
+---
+
 ### `build-tauri`
 
 Runs on `windows-latest`, `ubuntu-latest`, and `macos-latest` (one matrix leg per OS):
@@ -94,13 +110,13 @@ Advisory Android smoke test: installs the `x86_64` APK on an emulator and verifi
 
 ### `pr-gate`
 
-Runs only on pull requests. Requires `fetch-site`, `smoke-tauri`, and `build-tauri-android` to all be `success`. This is the single required-status check used for branch protection — one anchor instead of three separate required checks.
+Runs only on pull requests. Requires `fetch-site`, `smoke-tauri`, `smoke-macos`, and `build-tauri-android` to all be `success`. This is the single required-status check used for branch protection — one anchor instead of three separate required checks.
 
 ---
 
 ### `release-gate`
 
-Runs on every non-PR event. Requires `fetch-site`, `smoke-tauri`, `build-tauri`, and `build-tauri-android` to pass and additionally blocks the release if the site hash changed **without** a passing delta security scan (`hash_changed == true && delta_scan_passed != 'true'`). A changed hash with a clean scan is allowed through for automatic publishing.
+Runs on every non-PR event. Requires `fetch-site`, `smoke-tauri`, `smoke-macos`, `build-tauri`, and `build-tauri-android` to pass and additionally blocks the release if the site hash changed **without** a passing delta security scan (`hash_changed == true && delta_scan_passed != 'true'`). A changed hash with a clean scan is allowed through for automatic publishing.
 
 ---
 
