@@ -1,4 +1,4 @@
-﻿name: build
+name: build
 
 on:
   push:
@@ -181,7 +181,7 @@ jobs:
               ? fs.readFileSync('scan-out/scan-report.md', 'utf8')
               : '_Delta scan report not produced._';
             const approveUrl = `https://github.com/${context.repo.owner}/${context.repo.repo}/actions/workflows/update-baseline.yml`;
-            const approveButton = `\n\n---\n### Approve this change\nIf the site update looks legitimate, click the link below to re-fetch, re-scan, and commit the new baseline â€” a release build will follow automatically.\n\n**[â–¶ Run update-baseline workflow](${approveUrl})**`;
+            const approveButton = `\n\n---\n### Approve this change\nIf the site update looks legitimate, click the link below to re-fetch, re-scan, and commit the new baseline — a release build will follow automatically.\n\n**[▶ Run update-baseline workflow](${approveUrl})**`;
             await github.rest.issues.create({
               owner: context.repo.owner,
               repo: context.repo.repo,
@@ -533,7 +533,7 @@ jobs:
     # Advisory Android smoke test: installs the x86_64 APK on an emulator and
     # verifies the app process launches without crashing.
     # continue-on-error: this does NOT block releases; emulator flakiness is
-    # acceptable in CI â€” a failure here triggers investigation, not a block.
+    # acceptable in CI — a failure here triggers investigation, not a block.
     runs-on: ubuntu-latest
     needs: [build-tauri-android]
     if: needs.build-tauri-android.result == 'success'
@@ -551,10 +551,16 @@ jobs:
 
       - name: Run Android emulator smoke test (API 33 x86_64)
         uses: reactivecircus/android-emulator-runner@e89f39f1abbbd05b1113a29cf4db69e7540cae5a # v2
+        env:
+          # GitHub's Linux runners have no /dev/kvm, so the action launches the
+          # emulator with -accel off (software emulation). Newer emulator builds
+          # require this opt-in to force TCG software CPU emulation.
+          ANDROID_I_WANT_MY_TCG: "yes"
         with:
           api-level: 33
           arch: x86_64
           profile: Nexus 6
+          emulator-boot-timeout: 1200
           script: |
             adb install -r apk-out/TweakTrak-android-x86_64.apk
             adb shell am start -n dev.ibiza.tweaktrak.wrapper/.MainActivity
