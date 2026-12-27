@@ -22,11 +22,10 @@ Concurrent runs on the same ref cancel each other (`concurrency: cancel-in-progr
 ### Job pipeline
 
 ```
-check-changes ──┬── fetch-site ──┬── smoke-electron ──────┬── pr-gate (PRs only)
-                │                ├── smoke-tauri-windows ──┤
-                │                ├── build-tauri-windows ──┤
-                │                ├── build-electron-macos ─┤── release-gate ── release-publish
-                │                └── build-electron-linux ─┘
+check-changes ──┬── fetch-site ──┬── smoke-tauri ────────┬── pr-gate (PRs only)
+                │                ├── build-tauri ────────┤
+                │                ├── build-tauri-android ─┤── release-gate ── release-publish
+                │                └── smoke-android ───────┘
 ```
 
 ---
@@ -35,7 +34,7 @@ check-changes ──┬── fetch-site ──┬── smoke-electron ──�
 
 Runs on `ubuntu-latest`. Two things happen here:
 
-1. **Path filtering** — uses `dorny/paths-filter` to set boolean outputs for whether `src-tauri/`, `electron/`, `.github/workflows/`, or `.github/site-baseline.json` changed. Downstream build jobs use these flags to skip rebuilds when nothing relevant was touched.
+1. **Path filtering** — uses `dorny/paths-filter` to set boolean outputs for whether `src-tauri/`, `.github/workflows/`, or `.github/site-baseline.json` changed. Downstream build jobs use these flags to skip rebuilds when nothing relevant was touched.
 
 2. **Remote site signature** — fetches the HTTP headers of `https://tweaktrak.ibiza.dev/` and hashes the `ETag` + `Last-Modified` values together. This hash is included in the `fetch-site` cache key so a CDN-level change to the live site invalidates the cached mirror even when the fetch script itself hasn't changed.
 
@@ -59,60 +58,60 @@ Runs on `ubuntu-latest`. This is the security and integrity hub for the whole pi
 
 ---
 
-### `smoke-electron`
+### `smoke-tauri`
 
-Runs on `ubuntu-latest` with `xvfb`. Downloads the `mirrored-site` artifact, starts the real `electron/main.js` under a virtual display, and asserts:
+Runs on `windows-latest`, `ubuntu-latest`, and `macos-latest` (one matrix leg per OS). Builds a debug Tauri binary with the `smoke` Cargo feature enabled. That feature injects `src-tauri/src/smoke_bootstrap.js` at page-load time to capture console output and runtime errors and report them back over Tauri IPC. `scripts/smoke-tauri.ps1` (Windows) and `scripts/smoke-tauri-unix.sh` (Linux/macOS) then assert:
 
 - The SPA root (`#root`) gains real DOM content (i.e. the app actually mounted).
-- No CSP violations appear in the renderer console.
+- No CSP violations appear in the console.
 - No fatal JS errors are logged.
 
-This job is the canonical CSP gate for macOS and Linux builds because both ship the Electron (Chromium) wrapper. A failure here blocks both the PR gate and the release gate.
+Tauri is the only wrapper shipped, so this is the canonical runtime smoke gate for all platforms. A failure here blocks both the PR gate and the release gate.
 
 ---
 
-### `smoke-tauri-windows`
+### `build-tauri`
 
-Runs on `windows-latest`. Builds a debug Tauri binary with the `smoke` Cargo feature enabled. That feature injects `src-tauri/src/smoke_bootstrap.js` at page-load time to capture console output and runtime errors and report them back over Tauri IPC. `scripts/smoke-tauri.ps1` then asserts the same pass criteria as the Electron smoke.
-
-This job is supplementary coverage: the Electron smoke is the stronger gate (Chromium fires console events earlier than the bootstrap injection point), but this job catches WebView2-specific regressions that Electron wouldn't surface.
-
----
-
-### `build-tauri-windows` / `build-electron-macos` / `build-electron-linux`
-
-Each runs on its own runner (`windows-latest` / `macos-latest` / `ubuntu-latest`). All three:
+Runs on `windows-latest`, `ubuntu-latest`, and `macos-latest` (one matrix leg per OS):
 
 1. Download the shared `mirrored-site` artifact.
-2. Build the release binary (`tweaktrak-wrapper.exe`, `.dmg`, or `.AppImage`).
-3. Upload the binary as a named artifact — **skipped on PRs** to avoid producing release-quality binaries from unreviewed code.
+2. Build the release bundle (`tweaktrak-wrapper.exe`, `.AppImage` + `.deb` + `.rpm`, or `.dmg`).
+3. Upload the bundles as a named artifact — **skipped on PRs** to avoid producing release-quality binaries from unreviewed code.
 
 A build job is **skipped entirely** (its `if:` condition evaluates false) when none of the relevant source directories changed and the site cache was hit, i.e. nothing that would affect the binary is different from the last run.
+
+### `build-tauri-android`
+
+Builds per-ABI APKs (`arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64`) signed with the release keystore stored as a GitHub secret. It is release-blocking and included in both the PR gate and the release gate.
+
+### `smoke-android`
+
+Advisory Android smoke test: installs the `x86_64` APK on an emulator and verifies the app process launches without crashing. `continue-on-error` — emulator flakiness does **not** block releases; a failure here triggers investigation, not a block.
 
 ---
 
 ### `pr-gate`
 
-Runs only on pull requests. Requires `fetch-site`, `smoke-electron`, and `smoke-tauri-windows` to all be `success`. This is the single required-status check used for branch protection — one anchor instead of three separate required checks.
+Runs only on pull requests. Requires `fetch-site`, `smoke-tauri`, and `build-tauri-android` to all be `success`. This is the single required-status check used for branch protection — one anchor instead of three separate required checks.
 
 ---
 
 ### `release-gate`
 
-Runs on every non-PR event. Requires all five upstream jobs to pass and additionally blocks the release if `hash_changed == true` (baseline drift means a human must review and refresh before anything ships).
+Runs on every non-PR event. Requires `fetch-site`, `smoke-tauri`, `build-tauri`, and `build-tauri-android` to pass and additionally blocks the release if `hash_changed == true` (baseline drift means a human must review and refresh before anything ships).
 
 ---
 
 ### `release-publish`
 
-Runs only when `release-gate` passes **and** at least one of the three source areas actually changed (`tauri_changed`, `electron_changed`, or `baseline_changed`). This prevents a no-op daily cron run from cutting a duplicate release.
+Runs only when `release-gate` passes **and** at least one of the source areas actually changed (`tauri_changed`, `android_changed`, `baseline_changed`, or `workflow_changed`). This prevents a no-op daily cron run from cutting a duplicate release.
 
 Steps:
 
-1. **Stage assets** — copies the three platform binaries into `release-assets/` with consistent names (`TweakTrak-windows-x64.exe`, etc.) and generates `SHA256SUMS.txt`.
+1. **Stage assets** — copies the platform binaries into `release-assets/` with consistent names (`TweakTrak-windows-x64.exe`, etc.) and generates `SHA256SUMS.txt`.
 2. **CalVer tag** — computes a tag in the format `vYYYY.M.D`, bumping to `vYYYY.M.D.1`, `.2`, etc. if a tag for today already exists.
 3. **Release notes** — generates a markdown release body with a download table, SHA-256 checksums, and platform notes.
-4. **Publish** — creates a public GitHub Release with all four files attached.
+4. **Publish** — creates a public GitHub Release with all files attached.
 
 ---
 
