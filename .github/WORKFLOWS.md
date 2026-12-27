@@ -32,11 +32,13 @@ check-changes ──┬── fetch-site ──┬── smoke-tauri ───�
 
 ### `check-changes`
 
-Runs on `ubuntu-latest`. Two things happen here:
+Runs on `ubuntu-latest`. Three things happen here:
 
 1. **Path filtering** — uses `dorny/paths-filter` to set boolean outputs for whether `src-tauri/`, `.github/workflows/`, or `.github/site-baseline.json` changed. Downstream build jobs use these flags to skip rebuilds when nothing relevant was touched.
 
-2. **Remote site signature** — fetches the HTTP headers of `https://tweaktrak.ibiza.dev/` and hashes the `ETag` + `Last-Modified` values together. This hash is included in the `fetch-site` cache key so a CDN-level change to the live site invalidates the cached mirror even when the fetch script itself hasn't changed.
+2. **Change-flag normalization** — `dorny/paths-filter` has no push `before` SHA on `schedule` / `workflow_dispatch` events, so it falls back to "changes in the last commit" and the per-path flags would otherwise stay stuck at their last-merged values. Those flags are zeroed for scheduled/manual runs, which rely on the site signature + committed baseline instead of stale path flags.
+
+3. **Remote site signature** — fetches the body of `https://tweaktrak.ibiza.dev/` and hashes it. (Upstream serves no `ETag`/`Last-Modified` and sends `cache-control: max-age=0, must-revalidate`, so header-based signatures were a constant.) This hash is included in the `fetch-site` cache key so a real change to the live site invalidates the cached mirror.
 
 ---
 
@@ -52,7 +54,7 @@ Runs on `ubuntu-latest`. This is the security and integrity hub for the whole pi
 
 4. **Delta security scan** (hard gate, only when `hash_changed == true`) — `scripts/scan-delta.sh` submits the changed files to VirusTotal and runs `retire.js` against the bundle. Either tool reporting a detection fails the workflow immediately — no binary is built or published until a human reviews the finding. The poll deadline is 600 s to allow VT's full engine set to finish.
 
-5. **Issue creation** — if the baseline hash drifted, an issue is automatically opened containing the hash diff and the full scan report, prompting a review before the baseline is refreshed.
+5. **Issue creation** — if the site hash changed **and** the delta scan failed, an issue is automatically opened containing the hash diff and the full scan report. A clean scan publishes automatically, so no issue is raised in that case.
 
 6. **Artifact upload** — the mirrored `site/` directory is uploaded as the `mirrored-site` artifact so all downstream build and smoke jobs share exactly the same snapshot.
 
@@ -98,13 +100,13 @@ Runs only on pull requests. Requires `fetch-site`, `smoke-tauri`, and `build-tau
 
 ### `release-gate`
 
-Runs on every non-PR event. Requires `fetch-site`, `smoke-tauri`, `build-tauri`, and `build-tauri-android` to pass and additionally blocks the release if `hash_changed == true` (baseline drift means a human must review and refresh before anything ships).
+Runs on every non-PR event. Requires `fetch-site`, `smoke-tauri`, `build-tauri`, and `build-tauri-android` to pass and additionally blocks the release if the site hash changed **without** a passing delta security scan (`hash_changed == true && delta_scan_passed != 'true'`). A changed hash with a clean scan is allowed through for automatic publishing.
 
 ---
 
 ### `release-publish`
 
-Runs only when `release-gate` passes **and** at least one of the source areas actually changed (`tauri_changed`, `android_changed`, `baseline_changed`, or `workflow_changed`). This prevents a no-op daily cron run from cutting a duplicate release.
+Runs only when `release-gate` passes **and** at least one source area actually changed (`tauri_changed`, `android_changed`, `baseline_changed`, `workflow_changed`) **or** the site hash changed. This prevents a no-op daily cron run from cutting a duplicate release.
 
 Steps:
 
@@ -112,10 +114,11 @@ Steps:
 2. **CalVer tag** — computes a tag in the format `vYYYY.M.D`, bumping to `vYYYY.M.D.1`, `.2`, etc. if a tag for today already exists.
 3. **Release notes** — generates a markdown release body with a download table, SHA-256 checksums, and platform notes.
 4. **Publish** — creates a public GitHub Release with all files attached.
+5. **Refresh baseline** — when the site hash changed, rewrites `.github/site-baseline.json` with the snapshot that was just scanned, built, and published, then commits it with `[skip ci]`. This keeps the next scheduled run from detecting the same change and republishing.
 
 ---
 
-## `update-baseline.yml` — refresh the site hash baseline
+## `update-baseline.yml` — manual baseline refresh (fallback)
 
 ### Trigger
 
@@ -123,7 +126,7 @@ Steps:
 
 ### When to run it
 
-Run this workflow after reviewing a site-hash-drift issue and confirming that the upstream TweakTrak site changed legitimately (a planned update, not a supply-chain compromise).
+This workflow is now a fallback for cases where the baseline is out of sync but a full release is not wanted (or the automatic refresh in `release-publish` was not exercised). Under normal operation the baseline is refreshed automatically after a clean, scanned site change is published.
 
 ### What it does
 
