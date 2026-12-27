@@ -290,16 +290,26 @@ jobs:
             libayatana-appindicator3-dev librsvg2-dev libssl-dev \
             libasound2-dev xvfb
 
-      - name: Cache cargo registry + smoke target
+      - name: Cache cargo registry + git deps (not the smoke target)
         uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            src-tauri/target
-          key: cargo-smoke-${{ runner.os }}-${{ hashFiles('src-tauri/Cargo.toml', 'src-tauri/Cargo.lock') }}
+          # Cache downloaded dependencies only — never src-tauri/target.
+          # Tauri embeds frontendDist ("../site") into the binary when
+          # generate_context!() expands during the smoke build. Caching
+          # target/ (whose key is effectively constant because Cargo.lock
+          # is gitignored) can restore a debug exe with empty/stale embedded
+          # assets, and cargo then skips rebuilding the bin on fragile mtime
+          # comparisons — intermittently failing the Windows smoke gate with
+          # "asset not found: index.html". A fresh target forces
+          # generate_context!() to re-embed the freshly-mirrored site every
+          # run. The registry/git cache still saves the network-bound
+          # dependency download.
+          key: cargo-smoke-registry-${{ runner.os }}-${{ hashFiles('src-tauri/Cargo.toml') }}
           restore-keys: |
-            cargo-smoke-${{ runner.os }}-
+            cargo-smoke-registry-${{ runner.os }}-
 
       - name: Build Tauri smoke binary
         working-directory: src-tauri

@@ -65,6 +65,8 @@ Runs on `ubuntu-latest`. This is the security and integrity hub for the whole pi
 
 Runs on `windows-latest`, `ubuntu-latest`, and `macos-latest` (one matrix leg per OS). Builds a debug Tauri binary with the `smoke` Cargo feature enabled. That feature injects `src-tauri/src/smoke_bootstrap.js` at page-load time to capture console output and runtime errors and report them back over Tauri IPC. `scripts/smoke-tauri.ps1` (Windows) and `scripts/smoke-tauri-unix.sh` (Linux/macOS) then assert:
 
+> The smoke build caches only downloaded dependencies (`~/.cargo/registry` + `~/.cargo/git`), never `src-tauri/target`. Tauri embeds `frontendDist` (`../site`) into the binary when `generate_context!()` expands, so a cached `target/` could reuse a stale exe with empty/outdated embedded assets and intermittently fail with `asset not found: index.html`. A fresh target forces the freshly-mirrored site to be re-embedded every run.
+
 - The SPA root (`#root`) gains real DOM content (i.e. the app actually mounted).
 - No CSP violations appear in the console.
 - No fatal JS errors are logged.
