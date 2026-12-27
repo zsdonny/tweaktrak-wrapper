@@ -18,9 +18,8 @@
   Caveat: the Tauri smoke captures console / runtime errors by injecting
   a JS bootstrap on page-load-started. Errors that fire during the very
   first HTML parse — before the bootstrap is evaluated — may be missed.
-  The Electron smoke catches that earlier window via Chromium's native
-  console-message event and remains the canonical CSP gate; the Tauri
-  smoke is supplementary coverage for the Windows binary.
+  This is the canonical runtime smoke gate for the Tauri (WebView2)
+  Windows binary.
 
 .PARAMETER ExePath
   Path to the smoke-feature exe (built with `cargo build --features smoke`).

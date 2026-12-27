@@ -25,7 +25,6 @@ jobs:
       pull-requests: read
     outputs:
       tauri_changed: ${{ steps.filter.outputs.tauri }}
-      electron_changed: ${{ steps.filter.outputs.electron }}
       workflow_changed: ${{ steps.filter.outputs.workflow }}
       baseline_changed: ${{ steps.filter.outputs.baseline }}
       android_changed: ${{ steps.filter.outputs.android }}
@@ -41,8 +40,6 @@ jobs:
           filters: |
             tauri:
               - 'src-tauri/**'
-            electron:
-              - 'electron/**'
             workflow:
               - '.github/workflows/**'
             baseline:
@@ -199,77 +196,19 @@ jobs:
           path: site
           if-no-files-found: error
 
-  smoke-electron:
-    # Runtime smoke gate. Boots the real electron/main.js against the
-    # freshly mirrored site/ in xvfb and asserts that the SPA actually
-    # mounts under the wrapper's offline + CSP constraints. Fails the
-    # release if the mirrored site references external assets the wrapper
-    # hard-blocks at runtime, or if the renderer logs CSP violations / JS
-    # errors, or if the SPA root never gains real DOM content.
-    #
-    # Caveat: this only exercises the Electron (Chromium) wrapper used for
-    # macOS / Linux. The Tauri (WebView2) wrapper used on Windows applies
-    # an equivalent CSP and the same file:// model, so wrapper-induced
-    # breakage typically reproduces here, but a Tauri-specific smoke would
-    # be a useful follow-up.
-    runs-on: ubuntu-latest
-    needs: [check-changes, fetch-site]
-    permissions:
-      contents: read
-    outputs:
-      smoke_passed: ${{ steps.smoke.outputs.smoke_passed || 'false' }}
-    steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-
-      - name: Download mirrored site
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          name: mirrored-site
-          path: site
-
-      - name: Setup Node.js
-        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
-        with:
-          node-version: '20'
-          cache: 'npm'
-          cache-dependency-path: electron/package.json
-
-      - name: Install Electron + xvfb
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y xvfb
-          (cd electron && npm install)
-
-      - name: Run Electron smoke gate
-        id: smoke
-        run: |
-          chmod +x scripts/smoke-electron.sh
-          scripts/smoke-electron.sh site
-
-      - name: Upload smoke report
-        if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: smoke-electron-report
-          path: smoke-out/**
-          if-no-files-found: warn
-
   smoke-tauri:
-    # Companion to smoke-electron, exercising the Tauri wrapper across
-    # Windows (WebView2), Linux (WebKitGTK), and macOS (WKWebView).
-    # Builds a debug binary with the `smoke` cargo feature (a JS
-    # bootstrap injected on page-load-started captures console + runtime
-    # errors and posts a JSON report via an IPC command) and asserts the
-    # same pass criteria the Electron smoke uses: SPA mounted under
-    # #root, no fatal console messages, no runtime errors / CSP
-    # violations.
+    # Canonical runtime smoke gate. Exercises the Tauri wrapper across
+    # Windows (WebView2), Linux (WebKitGTK), and macOS (WKWebView) — the
+    # only wrapper we ship. Builds a debug binary with the `smoke` cargo
+    # feature (a JS bootstrap injected on page-load-started captures
+    # console + runtime errors and posts a JSON report via an IPC
+    # command) and asserts: SPA mounted under #root, no fatal console
+    # messages, no runtime errors / CSP violations.
     #
     # Limitation: the bootstrap is injected on page-load-started, which
-    # is slightly later than Electron's native console-message hook.
-    # Errors that fire during the very first HTML parse may be missed
-    # here; the Electron smoke remains the canonical CSP gate. This job
-    # is supplementary coverage so a Tauri-wrapper-specific regression
-    # cannot ship silently.
+    # fires after the initial HTML parse. Errors that occur during the
+    # very first HTML parse may be missed here, but this remains a hard
+    # gate for the smoke pass criteria it can observe.
     needs: [check-changes, fetch-site]
     strategy:
       fail-fast: false
@@ -458,88 +397,6 @@ jobs:
           path: tauri-bundles/*
           if-no-files-found: error
 
-  build-electron:
-    # Electron wrapper builds for macOS (.dmg) and Linux (.AppImage). Each
-    # platform uploads one artifact `electron-${platform}-binary` containing
-    # the deliverable for that OS.
-    needs: [check-changes, fetch-site]
-    if: needs.fetch-site.result == 'success' && (needs.check-changes.outputs.electron_changed == 'true' || needs.check-changes.outputs.workflow_changed == 'true' || needs.fetch-site.outputs.cache_hit != 'true')
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - platform: macos
-            os: macos-latest
-            build_script: build:mac
-            deliverable_glob: '*.dmg'
-            deliverable_label: .dmg
-          - platform: linux
-            os: ubuntu-latest
-            build_script: build:linux
-            deliverable_glob: '*.AppImage'
-            deliverable_label: .AppImage
-    runs-on: ${{ matrix.os }}
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-
-      - name: Download mirrored site
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          name: mirrored-site
-          path: site
-
-      - name: Setup Node.js
-        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
-        with:
-          node-version: '20'
-          cache: 'npm'
-          cache-dependency-path: electron/package.json
-
-      - name: Install Linux build deps
-        if: matrix.platform == 'linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libarchive-tools fakeroot rpm
-
-      - name: Install Electron dependencies
-        working-directory: electron
-        run: npm install
-
-      - name: Stamp CalVer into package.json
-        working-directory: electron
-        shell: bash
-        run: |
-          version="${{ needs.check-changes.outputs.calver_version }}"
-          jq --arg v "$version" '.version = $v' package.json > package.json.tmp
-          mv package.json.tmp package.json
-
-      - name: Build wrapper
-        working-directory: electron
-        run: npm run ${{ matrix.build_script }}
-
-      - name: Identify deliverable
-        id: deliverable
-        working-directory: electron
-        shell: bash
-        run: |
-          set -euo pipefail
-          file="$(find dist -maxdepth 2 -type f -name '${{ matrix.deliverable_glob }}' | head -n1)"
-          if [[ -z "$file" ]]; then
-            echo "No ${{ matrix.deliverable_label }} produced under electron/dist" >&2
-            ls -la dist || true
-            exit 1
-          fi
-          echo "path=$file" >> "$GITHUB_OUTPUT"
-
-      - name: Upload Electron binary
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: ${{ github.event_name == 'pull_request' && format('pr-{0}-electron-{1}-binary', github.event.number, matrix.platform) || format('electron-{0}-binary', matrix.platform) }}
-          path: electron/${{ steps.deliverable.outputs.path }}
-          if-no-files-found: error
-
   build-tauri-android:
     # Builds per-ABI APKs (arm64-v8a, armeabi-v7a, x86, x86_64), all signed
     # with the release keystore stored as a GitHub secret. Release-blocking
@@ -720,7 +577,6 @@ jobs:
     runs-on: ubuntu-latest
     needs:
       - fetch-site
-      - smoke-electron
       - smoke-tauri
       - build-tauri-android
     if: always() && github.event_name == 'pull_request'
@@ -736,9 +592,6 @@ jobs:
           if [[ "${{ needs.fetch-site.result }}" != "success" ]]; then
             fail "Fetch/verify phase failed; PR is blocked."
           fi
-          if [[ "${{ needs.smoke-electron.result }}" != "success" ]]; then
-            fail "Electron smoke gate failed on this PR. See the smoke-electron-report artifact."
-          fi
           if [[ "${{ needs.smoke-tauri.result }}" != "success" ]]; then
             fail "Tauri smoke gate failed on this PR (one or more of windows/linux/macos). See the smoke-tauri-*-report artifacts."
           fi
@@ -752,10 +605,8 @@ jobs:
     runs-on: ubuntu-latest
     needs:
       - fetch-site
-      - smoke-electron
       - smoke-tauri
       - build-tauri
-      - build-electron
       - build-tauri-android
     if: always() && github.event_name != 'pull_request'
     permissions:
@@ -776,17 +627,11 @@ jobs:
           if [[ "${{ needs.fetch-site.outputs.hash_changed }}" == "true" ]]; then
             fail "Baseline hash drift detected; release is blocked pending review."
           fi
-          if [[ "${{ needs.smoke-electron.result }}" != "success" ]]; then
-            fail "Electron smoke gate failed; release is blocked. See the smoke-electron-report artifact."
-          fi
           if [[ "${{ needs.smoke-tauri.result }}" != "success" ]]; then
             fail "Tauri smoke gate failed (one or more of windows/linux/macos); release is blocked. See the smoke-tauri-*-report artifacts."
           fi
           if [[ "${{ needs.build-tauri.result }}" == "failure" || "${{ needs.build-tauri.result }}" == "cancelled" ]]; then
             fail "A Tauri platform build failed or was cancelled; release is blocked."
-          fi
-          if [[ "${{ needs.build-electron.result }}" == "failure" || "${{ needs.build-electron.result }}" == "cancelled" ]]; then
-            fail "An Electron platform build failed or was cancelled; release is blocked."
           fi
           android="${{ needs.build-tauri-android.result }}"
           if [[ "$android" == "failure" || "$android" == "cancelled" ]]; then
@@ -802,20 +647,16 @@ jobs:
     needs:
       - check-changes
       - fetch-site
-      - smoke-electron
       - smoke-tauri
       - build-tauri
-      - build-electron
       - build-tauri-android
       - release-gate
     if: |
       always() && github.event_name != 'pull_request' &&
       needs.release-gate.outputs.gate_passed == 'true' &&
       needs.build-tauri.result == 'success' &&
-      needs.build-electron.result == 'success' &&
       (
         needs.check-changes.outputs.tauri_changed == 'true' ||
-        needs.check-changes.outputs.electron_changed == 'true' ||
         needs.check-changes.outputs.android_changed == 'true' ||
         needs.check-changes.outputs.baseline_changed == 'true' ||
         needs.check-changes.outputs.workflow_changed == 'true'
@@ -840,25 +681,19 @@ jobs:
           mkdir -p release-assets
 
           win_exe="$(find artifacts/tauri-windows-bundles  -type f -name '*.exe'      | head -n1)"
-          mac_dmg="$(find artifacts/electron-macos-binary  -type f -name '*.dmg'      | head -n1)"
-          lin_app="$(find artifacts/electron-linux-binary  -type f -name '*.AppImage' | head -n1)"
           mac_tauri="$(find artifacts/tauri-macos-bundles  -type f -name '*.dmg'      | head -n1)"
           lin_tauri="$(find artifacts/tauri-linux-bundles  -type f -name '*.AppImage' | head -n1)"
           lin_deb="$(find artifacts/tauri-linux-bundles    -type f -name '*.deb'      | head -n1)"
           lin_rpm="$(find artifacts/tauri-linux-bundles    -type f -name '*.rpm'      | head -n1)"
 
-          [[ -n "$win_exe"   ]] || { echo "Missing Windows .exe"            >&2; exit 1; }
-          [[ -n "$mac_dmg"   ]] || { echo "Missing Electron macOS .dmg"     >&2; exit 1; }
-          [[ -n "$lin_app"   ]] || { echo "Missing Electron Linux .AppImage" >&2; exit 1; }
-          [[ -n "$mac_tauri" ]] || { echo "Missing Tauri macOS .dmg"        >&2; exit 1; }
-          [[ -n "$lin_tauri" ]] || { echo "Missing Tauri Linux .AppImage"   >&2; exit 1; }
-          [[ -n "$lin_deb"   ]] || { echo "Missing Tauri Linux .deb"        >&2; exit 1; }
-          [[ -n "$lin_rpm"   ]] || { echo "Missing Tauri Linux .rpm"        >&2; exit 1; }
+          [[ -n "$win_exe"   ]] || { echo "Missing Windows .exe"             >&2; exit 1; }
+          [[ -n "$mac_tauri" ]] || { echo "Missing Tauri macOS .dmg"         >&2; exit 1; }
+          [[ -n "$lin_tauri" ]] || { echo "Missing Tauri Linux .AppImage"    >&2; exit 1; }
+          [[ -n "$lin_deb"   ]] || { echo "Missing Tauri Linux .deb"         >&2; exit 1; }
+          [[ -n "$lin_rpm"   ]] || { echo "Missing Tauri Linux .rpm"         >&2; exit 1; }
 
           ver="${{ needs.check-changes.outputs.calver_version }}"
           cp "$win_exe"   "release-assets/TweakTrak-windows-x64.exe"
-          cp "$mac_dmg"   "release-assets/TweakTrak-${ver}-electron-macos.dmg"
-          cp "$lin_app"   "release-assets/TweakTrak-${ver}-electron-linux.AppImage"
           cp "$mac_tauri" "release-assets/TweakTrak-${ver}-tauri-macos.dmg"
           cp "$lin_tauri" "release-assets/TweakTrak-${ver}-tauri-linux.AppImage"
           cp "$lin_deb"   "release-assets/TweakTrak-${ver}-tauri-linux.deb"
@@ -875,8 +710,6 @@ jobs:
           (cd release-assets && sha256sum -- * > SHA256SUMS.txt)
           {
             echo "win_asset=release-assets/TweakTrak-windows-x64.exe"
-            echo "mac_electron_asset=release-assets/TweakTrak-${ver}-electron-macos.dmg"
-            echo "lin_electron_asset=release-assets/TweakTrak-${ver}-electron-linux.AppImage"
             echo "mac_tauri_asset=release-assets/TweakTrak-${ver}-tauri-macos.dmg"
             echo "lin_tauri_asset=release-assets/TweakTrak-${ver}-tauri-linux.AppImage"
             echo "lin_deb_asset=release-assets/TweakTrak-${ver}-tauri-linux.deb"
@@ -896,8 +729,6 @@ jobs:
         id: notes
         env:
           WIN_ASSET:          ${{ steps.stage.outputs.win_asset }}
-          MAC_ELECTRON_ASSET: ${{ steps.stage.outputs.mac_electron_asset }}
-          LIN_ELECTRON_ASSET: ${{ steps.stage.outputs.lin_electron_asset }}
           MAC_TAURI_ASSET:    ${{ steps.stage.outputs.mac_tauri_asset }}
           LIN_TAURI_ASSET:    ${{ steps.stage.outputs.lin_tauri_asset }}
           LIN_DEB_ASSET:      ${{ steps.stage.outputs.lin_deb_asset }}
@@ -907,14 +738,10 @@ jobs:
         run: |
           set -euo pipefail
           win_sha=$(sha256sum "$WIN_ASSET"          | awk '{print $1}')
-          mac_e_sha=$(sha256sum "$MAC_ELECTRON_ASSET" | awk '{print $1}')
-          lin_e_sha=$(sha256sum "$LIN_ELECTRON_ASSET" | awk '{print $1}')
           mac_t_sha=$(sha256sum "$MAC_TAURI_ASSET"    | awk '{print $1}')
           lin_t_sha=$(sha256sum "$LIN_TAURI_ASSET"    | awk '{print $1}')
           lin_deb_sha=$(sha256sum "$LIN_DEB_ASSET"    | awk '{print $1}')
           lin_rpm_sha=$(sha256sum "$LIN_RPM_ASSET"    | awk '{print $1}')
-          mac_e_name=$(basename "$MAC_ELECTRON_ASSET")
-          lin_e_name=$(basename "$LIN_ELECTRON_ASSET")
           mac_t_name=$(basename "$MAC_TAURI_ASSET")
           lin_t_name=$(basename "$LIN_TAURI_ASSET")
           lin_deb_name=$(basename "$LIN_DEB_ASSET")
@@ -933,23 +760,19 @@ jobs:
             echo "| Platform | File | Notes |"
             echo "|---|---|---|"
             printf '| Windows 10/11 (x64) | `%s` | Download and double-click to launch. |\n' "TweakTrak-windows-x64.exe"
-            printf '| macOS — Tauri build (recommended) | `%s` | Open the disk image and drag TweakTrak into **Applications**. Full MIDI + SysEx support via native CoreMIDI. |\n' "$mac_t_name"
-            printf '| macOS — Electron build (legacy) | `%s` | Open the disk image and drag TweakTrak into **Applications**. |\n' "$mac_e_name"
-            printf '| Linux — Tauri build (recommended) | `%s` | `chmod +x` the file, then double-click or run from a terminal. Full MIDI + SysEx support via ALSA. |\n' "$lin_t_name"
-            printf '| Linux — Tauri build (.deb, Debian/Ubuntu) | `%s` | Install with `sudo apt install ./%s`. Full MIDI + SysEx support via ALSA. |\n' "$lin_deb_name" "$lin_deb_name"
-            printf '| Linux — Tauri build (.rpm, Fedora/openSUSE) | `%s` | Install with `sudo dnf install %s` (or `sudo zypper install %s`). Full MIDI + SysEx support via ALSA. |\n' "$lin_rpm_name" "$lin_rpm_name" "$lin_rpm_name"
-            printf '| Linux — Electron build (legacy) | `%s` | `chmod +x` the file, then double-click or run from a terminal. |\n' "$lin_e_name"
+            printf '| macOS (Tauri) | `%s` | Open the disk image and drag TweakTrak into **Applications**. Full MIDI + SysEx support via native CoreMIDI. |\n' "$mac_t_name"
+            printf '| Linux (Tauri, AppImage) | `%s` | `chmod +x` the file, then double-click or run from a terminal. Full MIDI + SysEx support via ALSA. |\n' "$lin_t_name"
+            printf '| Linux (Tauri, .deb — Debian/Ubuntu) | `%s` | Install with `sudo apt install ./%s`. Full MIDI + SysEx support via ALSA. |\n' "$lin_deb_name" "$lin_deb_name"
+            printf '| Linux (Tauri, .rpm — Fedora/openSUSE) | `%s` | Install with `sudo dnf install %s` (or `sudo zypper install %s`). Full MIDI + SysEx support via ALSA. |\n' "$lin_rpm_name" "$lin_rpm_name" "$lin_rpm_name"
             printf '| Android 7.0+ (most phones, arm64-v8a) | `%s` | Sideload — see Android notes below. |\n' "TweakTrak-android-arm64-v8a.apk"
             printf '| Android 7.0+ (older 32-bit ARM) | `%s` | Sideload only for older 32-bit phones/tablets. |\n' "TweakTrak-android-armeabi-v7a.apk"
-            echo
-            echo "> **Note for macOS/Linux users:** Both a Tauri build and an Electron build are provided this release. The Tauri builds are recommended — they are smaller, start faster, and use native MIDI (CoreMIDI on macOS, ALSA on Linux). The Electron builds remain as a fallback; they will be retired in the next release once Tauri MIDI parity is confirmed."
             echo
             echo "## What's in this version"
             echo
             echo "- The current TweakTrak web app, bundled offline so it works with no internet connection."
             echo "- A real desktop window with its own icon — no browser, no tabs, no address bar."
             echo "- No telemetry, no tracking, no network calls. External links open in your normal browser."
-            echo "- **macOS / Linux Tauri builds:** Full Web MIDI support (inputs, outputs, SysEx) via a native MIDI polyfill backed by CoreMIDI (macOS) and ALSA (Linux). SysEx access is granted silently — no permission prompt."
+            echo "- **macOS / Linux:** Full Web MIDI support (inputs, outputs, SysEx) via a native MIDI polyfill backed by CoreMIDI (macOS) and ALSA (Linux). SysEx access is granted silently — no permission prompt."
             echo "- **Android**: USB-MIDI and BLE-MIDI via \`navigator.requestMIDIAccess()\` — no browser needed."
             echo
             echo "## Verifying your download (optional)"
@@ -958,11 +781,9 @@ jobs:
             echo "|---|---|"
             printf '| `%s` | `%s` |\n' "TweakTrak-windows-x64.exe" "$win_sha"
             printf '| `%s` | `%s` |\n' "$mac_t_name" "$mac_t_sha"
-            printf '| `%s` | `%s` |\n' "$mac_e_name" "$mac_e_sha"
             printf '| `%s` | `%s` |\n' "$lin_t_name" "$lin_t_sha"
             printf '| `%s` | `%s` |\n' "$lin_deb_name" "$lin_deb_sha"
             printf '| `%s` | `%s` |\n' "$lin_rpm_name" "$lin_rpm_sha"
-            printf '| `%s` | `%s` |\n' "$lin_e_name" "$lin_e_sha"
             for apk in release-assets/TweakTrak-android-*.apk; do
               [[ -f "$apk" ]] || continue
               apk_sha=$(sha256sum "$apk" | awk '{print $1}')
@@ -979,7 +800,7 @@ jobs:
             echo "- **Android** APKs are not distributed via Google Play — sideloading is required. Enable *Install unknown apps* in Settings, download the \`arm64-v8a\` APK for almost all modern phones, and open it to install. Older 32-bit devices use \`armeabi-v7a\`; \`x86\`/\`x86_64\` builds are mainly for emulators and ChromeOS. Minimum Android 7.0 (API 24). USB-MIDI requires an OTG adapter; BLE-MIDI devices pair via system Bluetooth settings first."
             echo "- TweakTrak Desktop does not auto-update — grab the newest release here whenever you'd like to upgrade."
             echo
-            echo "Found a bug? Please [open an issue](https://github.com/${GITHUB_REPOSITORY}/issues/new) with your OS, which build you used (Tauri or Electron), and a quick description of what happened."
+            echo "Found a bug? Please [open an issue](https://github.com/${GITHUB_REPOSITORY}/issues/new) with your OS, which build you used, and a quick description of what happened."
           } > release-body.md
           echo "body_path=release-body.md" >> "$GITHUB_OUTPUT"
 

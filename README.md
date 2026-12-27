@@ -13,10 +13,8 @@ Grab the latest installer for your platform from the
 | Platform | File | Notes |
 |---|---|---|
 | Windows 10/11 (x64) | `TweakTrak-windows-x64.exe` | Double-click to launch — no installer wizard. |
-| macOS — Tauri (recommended) | `TweakTrak-<version>-tauri-macos.dmg` | Open the disk image and drag TweakTrak to **Applications**. Full MIDI + SysEx. |
-| macOS — Electron (legacy) | `TweakTrak-<version>-electron-macos.dmg` | Same experience, larger download. Will be retired next release. |
-| Linux — Tauri (recommended) | `TweakTrak-<version>-tauri-linux.AppImage` | `chmod +x` then run. Full MIDI + SysEx via ALSA. |
-| Linux — Electron (legacy) | `TweakTrak-<version>-electron-linux.AppImage` | Same experience, larger download. Will be retired next release. |
+| macOS | `TweakTrak-<version>-tauri-macos.dmg` | Open the disk image and drag TweakTrak to **Applications**. Full MIDI + SysEx. |
+| Linux | `TweakTrak-<version>-tauri-linux.AppImage` | `chmod +x` then run. Full MIDI + SysEx via ALSA. |
 | Android 7.0+ (most phones, arm64-v8a) | `TweakTrak-android-arm64-v8a.apk` | Sideload — see [Android notes](#android) below. |
 | Android 7.0+ (older 32-bit ARM) | `TweakTrak-android-armeabi-v7a.apk` | Sideload only for older 32-bit phones/tablets. |
 
@@ -82,12 +80,10 @@ TweakTrak uses [Web MIDI](https://developer.mozilla.org/en-US/docs/Web/API/Web_M
 to communicate with your hardware synth.
 
 - **Windows:** Web MIDI is provided natively by the WebView2 (Edge/Chromium) runtime.
-- **macOS (Tauri build):** Web MIDI is provided by a native polyfill backed by
-  CoreMIDI. MIDI input/output and SysEx are all supported.
-- **Linux (Tauri build):** Web MIDI is provided by a native polyfill backed by
-  ALSA sequencer. MIDI input/output and SysEx are all supported.
-- **macOS / Linux (Electron builds):** Web MIDI is provided by Chromium's
-  built-in implementation (same as the Tauri polyfill in capability).
+- **macOS:** Web MIDI is provided by a native polyfill backed by CoreMIDI.
+  MIDI input/output and SysEx are all supported.
+- **Linux:** Web MIDI is provided by a native polyfill backed by ALSA
+  sequencer. MIDI input/output and SysEx are all supported.
 
 **SysEx policy:** SysEx access is granted silently — no browser-style permission
 prompt is shown. TweakTrak uses SysEx to read and write synth parameters;
