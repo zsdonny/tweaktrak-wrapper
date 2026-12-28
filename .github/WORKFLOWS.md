@@ -12,7 +12,7 @@ This document describes how the two GitHub Actions workflows in this repository 
 |---|---|
 | `push` to `main` | Every merge |
 | `pull_request` targeting `main` | Every PR open / update |
-| `workflow_dispatch` | Manual run from the Actions tab |
+| `workflow_dispatch` | Manual run from the Actions tab. Tick **scan_only** to run just `fetch-site` (fresh fetch + verify + delta security scan) and skip all build / smoke / release jobs. |
 | `schedule` (`0 3 * * *`) | Daily at 03:00 UTC — catches upstream site changes even when no code changed |
 
 Concurrent runs on the same ref cancel each other (`concurrency: cancel-in-progress: true`).
@@ -64,6 +64,8 @@ Runs on `ubuntu-latest`. This is the security and integrity hub for the whole pi
 ### `smoke-tauri`
 
 Runs on `windows-latest`, `ubuntu-latest`, and `macos-latest` (one matrix leg per OS). Builds a debug Tauri binary with the `smoke` Cargo feature enabled. That feature injects `src-tauri/src/smoke_bootstrap.js` at page-load time to capture console output and runtime errors and report them back over Tauri IPC. `scripts/smoke-tauri.ps1` (Windows) and `scripts/smoke-tauri-unix.sh` (Linux/macOS) then assert:
+
+> The smoke build caches only downloaded dependencies (`~/.cargo/registry` + `~/.cargo/git`), never `src-tauri/target`. Tauri embeds `frontendDist` (`../site`) into the binary when `generate_context!()` expands, so a cached `target/` could reuse a stale exe with empty/outdated embedded assets and intermittently fail with `asset not found: index.html`. A fresh target forces the freshly-mirrored site to be re-embedded every run.
 
 - The SPA root (`#root`) gains real DOM content (i.e. the app actually mounted).
 - No CSP violations appear in the console.
